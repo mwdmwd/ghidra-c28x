@@ -13,7 +13,11 @@ pointer-to-function data for authoritative PIE vector slots, and is safe to
 rerun. The profile declares slot identities and types, never firmware handler
 values. If a separately maintained image
 workspace exists, add `workspace=/absolute/path/workspace.json` to validate the
-image and recover its proved copies/seeds.
+image and recover its proved copies/seeds. When run interactively from Ghidra's
+Script Manager, the script opens a GUI dialog (defaulting
+to `device_profiles/`) to pick the profile JSON, optional workspace JSON, and
+boolean options (`applyRegisterTypes`, `strictFirmware`, `recoverCopies`,
+`seedAnalysis`, `verboseCopies`).
 
 Only when a matching device ROM dump is available, load it after the profile
 and before analysis:

@@ -7,7 +7,10 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import generic.jar.ResourceFile;
 import ghidra.app.script.GhidraScript;
+import ghidra.features.base.values.GhidraValuesMap;
+import ghidra.framework.Application;
 import ghidra.framework.options.Options;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.address.AddressIterator;
@@ -54,6 +57,7 @@ import ghidra.util.exception.InvalidInputException;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -249,20 +253,53 @@ public class TMS320C28DeviceProfile extends GhidraScript {
         }
     }
 
+    private static final String PROMPT_PROFILE = "Device Profile JSON (profile)";
+    private static final String PROMPT_WORKSPACE =
+        "Firmware Workspace JSON (workspace, optional)";
+    private static final String PROMPT_APPLY_REGISTER_TYPES =
+        "Apply Register and Vector Types (applyRegisterTypes)";
+    private static final String PROMPT_STRICT_FIRMWARE =
+        "Strict Firmware SHA-256 Check (strictFirmware)";
+    private static final String PROMPT_RECOVER_COPIES =
+        "Recover Initialized Sections (recoverCopies)";
+    private static final String PROMPT_SEED_ANALYSIS =
+        "Seed Disassembly and Functions (seedAnalysis)";
+    private static final String PROMPT_VERBOSE_COPIES =
+        "Verbose Copy Logging (verboseCopies)";
+
+    private static final class RunConfig {
+        final File profileFile;
+        final File workspaceFile;
+        final boolean strictFirmware;
+        final boolean recoverCopies;
+        final boolean seedAnalysis;
+        final boolean applyRegisterTypes;
+        final boolean verboseCopies;
+
+        RunConfig(File profileFile, File workspaceFile, boolean strictFirmware,
+                boolean recoverCopies, boolean seedAnalysis, boolean applyRegisterTypes,
+                boolean verboseCopies) {
+            this.profileFile = profileFile;
+            this.workspaceFile = workspaceFile;
+            this.strictFirmware = strictFirmware;
+            this.recoverCopies = recoverCopies;
+            this.seedAnalysis = seedAnalysis;
+            this.applyRegisterTypes = applyRegisterTypes;
+            this.verboseCopies = verboseCopies;
+        }
+    }
+
     @Override
     public void run() throws Exception {
         Map<String, String> args = parseArgs(getScriptArgs());
-        String profilePath = args.get("profile");
-        if (profilePath == null || profilePath.isBlank()) {
-            fail("missing required script argument profile=/absolute/path/profile.json");
-        }
-        boolean strictFirmware = parseBoolean(args, "strictFirmware", true);
-        boolean recoverCopies = parseBoolean(args, "recoverCopies", true);
-        boolean seedAnalysis = parseBoolean(args, "seedAnalysis", true);
-        boolean applyRegisterTypes = parseBoolean(args, "applyRegisterTypes", true);
-        verboseCopies = parseBoolean(args, "verboseCopies", false);
+        RunConfig config = resolveRunConfig(args);
+        boolean strictFirmware = config.strictFirmware;
+        boolean recoverCopies = config.recoverCopies;
+        boolean seedAnalysis = config.seedAnalysis;
+        boolean applyRegisterTypes = config.applyRegisterTypes;
+        verboseCopies = config.verboseCopies;
 
-        File file = new File(profilePath).getCanonicalFile();
+        File file = config.profileFile;
         if (!file.isFile()) {
             fail("profile does not exist: " + file);
         }
@@ -270,10 +307,8 @@ public class TMS320C28DeviceProfile extends GhidraScript {
             profile = JsonParser.parseReader(reader).getAsJsonObject();
         }
 
-        File workspaceFile = null;
-        String workspacePath = args.get("workspace");
-        if (workspacePath != null && !workspacePath.isBlank()) {
-            workspaceFile = new File(workspacePath).getCanonicalFile();
+        File workspaceFile = config.workspaceFile;
+        if (workspaceFile != null) {
             if (!workspaceFile.isFile()) {
                 fail("firmware workspace does not exist: " + workspaceFile);
             }
@@ -332,6 +367,171 @@ public class TMS320C28DeviceProfile extends GhidraScript {
 
         recordProgramOptions(file, workspaceFile, strictFirmware, recoverCopies);
         printMetrics();
+    }
+
+    private RunConfig resolveRunConfig(Map<String, String> args) throws Exception {
+        boolean strictFirmware = parseBoolean(args, "strictFirmware", true);
+        boolean recoverCopies = parseBoolean(args, "recoverCopies", true);
+        boolean seedAnalysis = parseBoolean(args, "seedAnalysis", true);
+        boolean applyRegisterTypes = parseBoolean(args, "applyRegisterTypes", true);
+        boolean verbose = parseBoolean(args, "verboseCopies", false);
+
+        String profilePath = args.get("profile");
+        String workspacePath = args.get("workspace");
+        if (profilePath != null && !profilePath.isBlank()) {
+            File profileFile = new File(profilePath).getCanonicalFile();
+            File workspaceFile = (workspacePath != null && !workspacePath.isBlank())
+                ? new File(workspacePath).getCanonicalFile() : null;
+            return new RunConfig(profileFile, workspaceFile, strictFirmware, recoverCopies,
+                seedAnalysis, applyRegisterTypes, verbose);
+        }
+        if (isRunningHeadless()) {
+            fail("missing required script argument profile=/absolute/path/profile.json");
+        }
+        return promptForRunConfig(workspacePath, strictFirmware, recoverCopies, seedAnalysis,
+            applyRegisterTypes, verbose);
+    }
+
+    private RunConfig promptForRunConfig(String workspacePath, boolean strictFirmware,
+            boolean recoverCopies, boolean seedAnalysis, boolean applyRegisterTypes,
+            boolean verbose) throws Exception {
+        File defaultDir = findDefaultProfilesDirectory();
+        File defaultProfileFile = findDefaultProfileFile(defaultDir);
+        File defaultWorkspaceFile = findDefaultWorkspaceFile(workspacePath);
+        File defaultWorkspaceDir = defaultWorkspaceFile != null
+            ? defaultWorkspaceFile.getParentFile() : findDefaultWorkspacesDirectory(defaultDir);
+
+        GhidraValuesMap values = new GhidraValuesMap();
+        values.defineFile(PROMPT_PROFILE, defaultProfileFile, defaultDir);
+        values.defineFile(PROMPT_WORKSPACE, defaultWorkspaceFile, defaultWorkspaceDir);
+        values.defineBoolean(PROMPT_APPLY_REGISTER_TYPES, applyRegisterTypes);
+        values.defineBoolean(PROMPT_STRICT_FIRMWARE, strictFirmware);
+        values.defineBoolean(PROMPT_RECOVER_COPIES, recoverCopies);
+        values.defineBoolean(PROMPT_SEED_ANALYSIS, seedAnalysis);
+        values.defineBoolean(PROMPT_VERBOSE_COPIES, verbose);
+
+        values = askValues("TMS320C28 Device Profile",
+            "Select a device profile JSON (and optional firmware workspace) and configure options:",
+            values);
+
+        File selectedProfile = values.getFile(PROMPT_PROFILE);
+        if (selectedProfile == null || selectedProfile.getPath().isBlank()) {
+            fail("missing required script argument profile=/absolute/path/profile.json");
+        }
+        File selectedWorkspace = values.getFile(PROMPT_WORKSPACE);
+        File canonicalWorkspace =
+            (selectedWorkspace != null && !selectedWorkspace.getPath().isBlank())
+                ? selectedWorkspace.getCanonicalFile() : null;
+
+        return new RunConfig(
+            selectedProfile.getCanonicalFile(),
+            canonicalWorkspace,
+            values.getBoolean(PROMPT_STRICT_FIRMWARE),
+            values.getBoolean(PROMPT_RECOVER_COPIES),
+            values.getBoolean(PROMPT_SEED_ANALYSIS),
+            values.getBoolean(PROMPT_APPLY_REGISTER_TYPES),
+            values.getBoolean(PROMPT_VERBOSE_COPIES));
+    }
+
+    private File findDefaultProfileFile(File defaultDir) {
+        if (currentProgram != null) {
+            Options options = currentProgram.getOptions("TMS320C28 Device Profile");
+            String recorded = options.getString("Profile File", null);
+            if (recorded != null && !recorded.isBlank()) {
+                File recordedFile = new File(recorded);
+                if (recordedFile.isFile()) {
+                    return recordedFile;
+                }
+            }
+        }
+        if (defaultDir != null && defaultDir.isDirectory()) {
+            File standard = new File(defaultDir, "f2837xs-compatible.json");
+            if (standard.isFile()) {
+                return standard;
+            }
+            File[] jsonFiles = defaultDir.listFiles(
+                f -> f.isFile() && f.getName().toLowerCase(Locale.ROOT).endsWith(".json"));
+            if (jsonFiles != null && jsonFiles.length == 1) {
+                return jsonFiles[0];
+            }
+        }
+        return null;
+    }
+
+    private File findDefaultWorkspaceFile(String workspacePath) {
+        if (workspacePath != null && !workspacePath.isBlank()) {
+            return new File(workspacePath);
+        }
+        if (currentProgram != null) {
+            Options options = currentProgram.getOptions("TMS320C28 Firmware Workspace");
+            String recorded = options.getString("Workspace File", null);
+            if (recorded != null && !recorded.isBlank()) {
+                File recordedFile = new File(recorded);
+                if (recordedFile.isFile()) {
+                    return recordedFile;
+                }
+            }
+        }
+        return null;
+    }
+
+    private File findDefaultProfilesDirectory() {
+        ResourceFile scriptSource = getSourceFile();
+        if (scriptSource != null) {
+            File scriptFile = scriptSource.getFile(false);
+            if (scriptFile != null) {
+                File scriptDir = scriptFile.getParentFile();
+                if (scriptDir != null) {
+                    File parentDir = scriptDir.getParentFile();
+                    File[] candidates = new File[] {
+                        parentDir != null ? new File(parentDir, "device_profiles") : null,
+                        new File(scriptDir, "device_profiles"),
+                        parentDir != null
+                            ? new File(parentDir, "data/languages/device_profiles") : null,
+                    };
+                    for (File candidate : candidates) {
+                        if (candidate != null && candidate.isDirectory()) {
+                            try {
+                                return candidate.getCanonicalFile();
+                            }
+                            catch (IOException ignored) {
+                                return candidate.getAbsoluteFile();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        try {
+            ResourceFile moduleProfiles =
+                Application.getModuleDataSubDirectory("TMS320C28", "languages/device_profiles");
+            if (moduleProfiles != null && moduleProfiles.isDirectory()) {
+                File dir = moduleProfiles.getFile(false);
+                if (dir != null && dir.isDirectory()) {
+                    return dir.getCanonicalFile();
+                }
+            }
+        }
+        catch (IOException ignored) {
+            // Fall back to GhidraFileChooser's default directory preference.
+        }
+        return null;
+    }
+
+    private File findDefaultWorkspacesDirectory(File defaultProfilesDir) {
+        if (defaultProfilesDir != null && defaultProfilesDir.getParentFile() != null) {
+            File firmwareProfiles =
+                new File(defaultProfilesDir.getParentFile(), "firmware/profiles");
+            if (firmwareProfiles.isDirectory()) {
+                try {
+                    return firmwareProfiles.getCanonicalFile();
+                }
+                catch (IOException ignored) {
+                    return firmwareProfiles.getAbsoluteFile();
+                }
+            }
+        }
+        return defaultProfilesDir;
     }
 
     private void validateProfileHeader() {
