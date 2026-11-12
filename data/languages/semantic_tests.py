@@ -1804,6 +1804,70 @@ def _check_xar_postincrement(ops: list, register: str, delta: int, width: int) -
     assert ops.index(snapshot) < ops.index(update) < ops.index(load)
 
 
+def check_nop_plain(ops: list) -> None:
+    assert not ops, "plain 7700 NOP must have empty P-Code"
+    for objmode in (0, 1):
+        for amode, page0 in ((0, 0), (0, 1), (1, 0)):
+            ctx = Context("tms320c28:LE:32:default")
+            ctx.setVariableDefault("ctx_objmode", objmode)
+            ctx.setVariableDefault("ctx_amode", amode)
+            ctx.setVariableDefault("ctx_page0", page0)
+            data = bytes.fromhex("00 77")
+            ins, = ctx.disassemble(data).instructions
+            assert ins.mnem.lower() == "nop" and not ins.body.strip()
+            assert all(op.opcode == OpCode.IMARK for op in ctx.translate(data).ops)
+
+
+def check_nop_address_updates(_: list) -> None:
+    # SPRU430F p.339: address modification only, with no data access or flags.
+    # Chapter 5 gives a one-word stride and ARP=n for explicit XARn forms.
+    forms = [(0x77BD, "*SP++", "SP", 1, None),
+             (0x77BE, "*--SP", "SP", -1, None)]
+    for reg in range(8):
+        forms += [(0x7780 | reg, f"*XAR{reg}++", f"XAR{reg}", 1, reg),
+                  (0x7788 | reg, f"*--XAR{reg}", f"XAR{reg}", -1, reg)]
+    for amode, page0 in ((0, 0), (0, 1), (1, 0)):
+        for word, operand, register, delta, arp in forms:
+            ctx = Context("tms320c28:LE:32:default")
+            ctx.setVariableDefault("ctx_objmode", 1)
+            ctx.setVariableDefault("ctx_amode", amode)
+            ctx.setVariableDefault("ctx_page0", page0)
+            data = struct.pack("<H", word)
+            ins, = ctx.disassemble(data).instructions
+            assert ins.mnem.lower() == "nop" and ins.body == operand, (word, ins.body)
+            ops = [op for op in ctx.translate(data).ops if op.opcode != OpCode.IMARK]
+            writes = {_reg(op.output) for op in ops} - {None}
+            assert writes == ({register, "ARP"} if arp is not None else {register}), writes
+            for value in (0, 1, 0xFFFF, 0x12345678, 0xFFFFFFFF):
+                initial = {register: value}
+                expected = {register: (value + delta) & 0xFFFFFFFF}
+                if arp is not None:
+                    initial["ARP"] = (arp + 3) & 7
+                    expected["ARP"] = arp
+                # The integer-only executor rejects any LOAD/STORE or flow.
+                _assert_execution(ops, initial, expected, f"NOP {operand}")
+
+
+def check_nop_repeat(_: list) -> None:
+    from repeat_transfer_test import _execute, _translate as translate_repeat
+
+    # RPT #N executes the address update N+1 times, including when N is zero.
+    for count in (0, 1, 2, 7):
+        for word, delta in ((0x7700, 0), (0x7780, 1), (0x7788, -1)):
+            ops = translate_repeat((0xF600 | count, word))
+            initial = {"RPTC": 123}
+            if delta:
+                initial.update(XAR0=0x10000, ARP=7)
+            trace = _execute(ops, initial)
+            assert trace.register("RPTC") == 0
+            assert not trace.loads and not trace.stores
+            writes = {_reg(op.output) for op in ops} - {None}
+            assert writes == ({"RPTC", "XAR0", "ARP"} if delta else {"RPTC"})
+            if delta:
+                assert trace.register("XAR0") == 0x10000 + (count + 1) * delta
+                assert trace.register("ARP") == 0
+
+
 def check_xar_postincrement16(ops: list) -> None:
     _check_xar_postincrement(ops, register="XAR4", delta=1, width=2)
 
@@ -4016,6 +4080,9 @@ def check_iret_stack_release(ops: list) -> None:
 
 
 CASES = (
+    Case("plain NOP has no operands or effects", (0x7700,), check_nop_plain),
+    Case("NOP displays and executes address modifications", (0x7780,), check_nop_address_updates),
+    Case("repeated NOP retains every address update", (0x7700,), check_nop_repeat),
     Case("BANZ decrements before branching", (0x000A, 0x0001), check_banz),
     Case("MOV32 UNCF flags are branch-free", (0xE2AF, 0x0021), check_mov32_uncf),
     Case("MPYF32||ADDF32 uses old sources", (0xE742, 0xC688), check_parallel_mpy_add),

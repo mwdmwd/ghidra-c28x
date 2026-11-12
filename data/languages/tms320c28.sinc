@@ -4155,8 +4155,11 @@ movl_store_flags: is op0_8=0b10101001 {
 }
 
 # p.339
-:nop is op8_8=0b01110111 & loc16 {
+:nop is op0_16=0b0111011100000000 { }
+
+:nop loc16 is op8_8=0b01110111 & loc16 {
 	# loc16 emits the addressing-mode side effects for NOP *,ARPn forms.
+	build loc16;
 }
 
 # p.340

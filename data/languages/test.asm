@@ -286,9 +286,24 @@
 	NEG			AL
 	NEG64		ACC:P
 	NEGTC		ACC
-	NOP
-	;NOP			AR1
-	;NOP			*++, ARP3
+	NOP ; 7700
+	NOP			*XAR0++
+	NOP			*XAR3++
+	NOP			*XAR7++
+	NOP			*--XAR0
+	NOP			*--XAR3
+	NOP			*--XAR7
+	NOP			*
+	NOP			*++
+	NOP			*--
+	NOP			*0++
+	NOP			*0--
+	NOP			*,ARP0
+	NOP			*,ARP3
+	NOP			*,ARP7
+	NOP			*SP++
+	NOP			*--SP
+	RPT			#2 || NOP *XAR0++
 	NORM		ACC, *
 	NORM		ACC, *++
 	NORM		ACC, *--

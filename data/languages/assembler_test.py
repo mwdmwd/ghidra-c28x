@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Exercise split imm22 and FPU imm16 operands through the Ghidra assembler.
+"""Exercise NOP, split imm22 and FPU imm16 operands through the Ghidra assembler.
 
 Opcode words are from SPRU430F's LB, LC, LCR, FFC, and MOVL XARn,#22bit instruction tables.
 FPU opcode words and field layouts are from SPRUEO2B's immediate instruction tables.
+NOP address modifications are from SPRU430F p.339 and chapter 5, checked with DIS2000.
 """
 
 import argparse
@@ -65,6 +66,27 @@ def main():
         LanguageID("tms320c28:LE:32:default")
     )
     assembler = Assemblers.getAssembler(language)
+    # Bare NOP used to hide an unconstrained loc16 operand, allowing the
+    # assembler to select 7780 (NOP *XAR0++) for padding requested as "nop".
+    nop_forms = [("nop", 0x7700)]
+    for reg in range(8):
+        nop_forms += [(f"nop *XAR{reg}++", 0x7780 | reg),
+                      (f"nop *--XAR{reg}", 0x7788 | reg),
+                      (f"nop *ARP{reg}", 0x77B0 | reg)]
+    nop_forms += [("nop *", 0x77B8), ("nop *++", 0x77B9),
+                  ("nop *--", 0x77BA), ("nop *0++", 0x77BB),
+                  ("nop *0--", 0x77BC), ("nop *SP++", 0x77BD),
+                  ("nop *--SP", 0x77BE)]
+    positive = 0
+    for pc in (0x100, 0x234560):
+        address = language.getDefaultSpace().getAddress(pc)
+        for line, word in nop_forms:
+            expected = struct.pack("<H", word)
+            actual = bytes(int(b) & 0xFF for b in assembler.assembleLine(address, line))
+            assert actual == expected, (pc, line, actual.hex(), expected.hex())
+            positive += 1
+    print(f"ASSEMBLER_NOP PASS positive={positive}")
+
     # Every individual operand bit, the word boundary, asymmetric halves, and
     # every high-six-bit combination. Hex and decimal syntax must both work.
     values = sorted({
